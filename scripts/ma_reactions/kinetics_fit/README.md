@@ -23,12 +23,34 @@ biomass cap on growth, `1 - (X / x_max)^cap_n`:
   (`--free ... cap_n`). `--model meml` is MEML without a cap and
   `--model meml_cap` MEML with it.
 
+A second optional entry, `pH_hold`, changes how much base a biology update
+adds:
+
+- Without it the update adds a fixed amount of ammonia, `base_flowrate`
+  times the update time, whatever acid the cells made. The pH that follows
+  is then the balance of four inputs: the starting `Hcell`, the starting
+  ammonia, `base_flowrate` and the acid of the kinetics.
+- With it (`pH_hold 7.0;`, a plain number between 3 and 10) the update adds
+  the ammonia that brings the liquid-mean composition to that pH, as a pH
+  controller would. The log gives the amount and the base flow it equals,
+  to compare with a measured base addition and to set the injected flow of
+  the case. Base cannot lower the pH: nothing is added while the liquid is
+  above the set point.
+- `Hcell` is the running total of acid from the ML kinetics, not a
+  hydrogen-ion concentration. The charge balance has no other anion, so
+  the starting `Hcell` is what the ammonium of the starting medium pairs
+  with, and it sets the starting pH. `phmodel.hcell_for_ph` gives the value
+  for a chosen starting pH.
+- Without `use_ml` the solver leaves `Hcell` out of the balance, so EMM
+  has no acid and `pH_hold` adds nothing there.
+
 ## Files
 
 | File | Purpose |
 |---|---|
 | `kinetics0d.py` | The model: rates, surrogate, 0D integration, a literal copy of the solver's `advance`, electron balance, dataset loader |
 | `fit_kinetics.py` | Least-squares fit, multi-start, profiles, the old loss for comparison; command line |
+| `phmodel.py` | 0D copy of the solver's acid-base model: pH from the totals, the fixed and the pH-holding base dose, the starting `Hcell` for a chosen pH |
 | `exp17.py` | Extraction of the Exp 17 workbooks and the off-gas analysis (oxygen yield, RQ, kLa against stir rate) |
 | `make_report.py` | Runs the whole fit matrix and writes `out/REPORT.md` with figures and candidate parameter sets |
 | `datasets.yaml` | The runs: fixed-stir BR1-BR3 and Exp 17 reactors 49, 50, 52, 54 |
