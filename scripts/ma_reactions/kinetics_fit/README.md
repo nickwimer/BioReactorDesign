@@ -44,6 +44,37 @@ adds:
 - Without `use_ml` the solver leaves `Hcell` out of the balance, so EMM
   has no acid and `pH_hold` adds nothing there.
 
+`pH_hold` alone acts once per biology update and on the tank mean. Two
+points switch on a live control in the flow solve as well:
+
+```
+pH_hold     7.0;
+pH_probe    (0.45 0.02 0);   // where the pH is read
+base_point  (-0.42 0 0);     // where the base enters
+```
+
+- The acid of the ML kinetics is then released in flow time, at the rate
+  of the last biology update, the way the oxygen sink takes up oxygen.
+  Without this there is nothing for a controller to work against between
+  updates.
+- Base enters the cells within `base_radius` (default 0.03 m) of
+  `base_point`, as ammonia only (no liquid volume or momentum).
+- At every pH update (`ph_update_time`) the base flow is reset from the pH
+  of the cell that holds `pH_probe`: the flow that balances the acid when
+  the probe reads `pH_hold`, more below it and less above it, one full
+  `base_flowrate` for every `pH_band` (default 0.05; 0 for an on/off
+  pump), between zero and `base_flowrate`. `base_flowrate` is then the
+  largest flow of the base pump.
+- The log gives the probe reading, the base flow, the flow that balances
+  the acid and the ammonia added so far.
+- Take the fixed base source out of `constant/fvModels` when using this, or
+  base enters twice.
+- `phmodel.base_fraction` is the controller and `phmodel.live_control_0d`
+  a well-mixed picture of it. With the pump of the 1000 L cases the
+  controller needs minutes to pull a deviation back, longer than a flow
+  window, which is why it starts from the balancing flow and not from
+  zero.
+
 ## Files
 
 | File | Purpose |

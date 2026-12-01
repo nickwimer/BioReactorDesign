@@ -189,3 +189,58 @@ def fixed_dose(base_flowrate, hours, molarity, volume):
 def flow_for_dose(dose, hours, molarity, volume):
     """Base flow (m3/s) that delivers ``dose`` (mol/L) over ``hours``."""
     return dose * volume / molarity / (hours * 3600.0)
+
+
+def base_fraction(ph_read, ph_set, band=0.05, bias=0.0):
+    """Share of the full base flow for a pH reading (``baseFraction``).
+
+    The controller of the live pH control (``pH_probe`` with ``pH_hold``):
+    ``bias`` at the set point, one more full flow for every ``band`` below
+    it and less above it, kept between 0 and 1. The solver sets the bias to
+    the flow that balances the acid being released, as a share of
+    ``base_flowrate``, so the controller rests at the set point.
+    ``band <= 0`` is an on/off controller.
+    """
+    if band <= 0.0:
+        return 1.0 if ph_read < ph_set else 0.0
+    return min(max(bias + (ph_set - ph_read) / band, 0.0), 1.0)
+
+
+def live_control_0d(
+    acid_rate,
+    base_flowrate,
+    molarity,
+    volume,
+    ph_set,
+    phosphate,
+    ammonia,
+    hcell,
+    band=0.05,
+    use_bias=True,
+    seconds=600.0,
+    dt=0.1,
+    activity=False,
+):
+    """Well-mixed picture of the live pH control of the flow solve.
+
+    Acid is released at ``acid_rate`` (mol/L/s) and base enters at
+    ``base_flowrate`` (m3/s, the full flow) times ``base_fraction`` of the
+    pH, reset every ``dt`` seconds as at the solver's pH updates. With no
+    mixing delay the probe reads the pH of the whole liquid, so this shows
+    the controller alone: where it rests and how fast it gets there. In the
+    flow solve the reading also depends on where the probe and the base
+    point are.
+
+    Returns the times, the pH and the share of the full flow.
+    """
+    full = base_flowrate * molarity / volume  # mol/L/s at the full flow
+    bias = acid_rate / full if use_bias and full > 0.0 else 0.0
+    n = int(round(seconds / dt))
+    t, ph, share = np.zeros(n + 1), np.zeros(n + 1), np.zeros(n + 1)
+    for i in range(n + 1):
+        t[i] = i * dt
+        ph[i] = ph_of_totals(phosphate, ammonia, hcell, True, activity)
+        share[i] = base_fraction(ph[i], ph_set, band, bias)
+        hcell += acid_rate * dt
+        ammonia += share[i] * full * dt
+    return t, ph, share

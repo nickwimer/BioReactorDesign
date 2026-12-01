@@ -7,9 +7,11 @@ import numpy as np
 import pytest
 from phmodel import (
     ammonia_for_ph,
+    base_fraction,
     fixed_dose,
     flow_for_dose,
     hcell_for_ph,
+    live_control_0d,
     ph_of_totals,
 )
 
@@ -150,3 +152,67 @@ def test_compiled_ph_model_matches_python(ph_driver, use_ml, liquid, ph_set):
     assert dose == pytest.approx(expected, rel=1e-6, abs=1e-9)
     if dose > 0.0:
         assert ph_after == pytest.approx(ph_set, abs=1e-7)
+
+
+# -------------------------------------------------------- live pH control
+def test_base_fraction_by_hand():
+    # rests at the bias on the set point
+    assert base_fraction(7.0, 7.0, 0.05, 0.4) == pytest.approx(0.4)
+    # one more full flow for every band below, less above
+    assert base_fraction(6.99, 7.0, 0.05, 0.4) == pytest.approx(0.6)
+    assert base_fraction(7.01, 7.0, 0.05, 0.4) == pytest.approx(0.2)
+    # kept between nothing and the full flow
+    assert base_fraction(6.9, 7.0, 0.05, 0.4) == 1.0
+    assert base_fraction(7.1, 7.0, 0.05, 0.4) == 0.0
+    # no band: on below the set point, off at and above it
+    assert base_fraction(6.999, 7.0, 0.0, 0.4) == 1.0
+    assert base_fraction(7.0, 7.0, 0.0, 0.4) == 0.0
+
+
+@pytest.mark.parametrize("ph_read", [6.4, 6.48, 6.5, 6.51, 6.6])
+@pytest.mark.parametrize("band, bias", [(0.05, 0.0), (0.05, 0.4), (0.0, 0.4)])
+def test_compiled_base_fraction_matches_python(ph_driver, ph_read, band, bias):
+    out = subprocess.run(
+        [str(ph_driver), "fraction"]
+        + [repr(float(v)) for v in (ph_read, 6.5, band, bias)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert float(out.stdout) == pytest.approx(
+        base_fraction(ph_read, 6.5, band, bias), abs=1e-12
+    )
+
+
+# A made-up liquid on its set point, acid at 1e-5 mol/L/s and a pump whose
+# full flow carries 2.5e-5 mol/L/s: the acid needs 40 % of the pump.
+LIVE = dict(molarity=7.0, volume=1.0, ph_set=7.0, phosphate=0.14, hcell=0.6)
+LIVE["ammonia"] = 0.45 + ammonia_for_ph(7.0, 0.14, 0.45, 0.6)
+PUMP = 2.5e-5 / 7.0  # m3/s
+
+
+def test_live_control_rests_on_the_set_point():
+    t, ph, share = live_control_0d(1e-5, PUMP, seconds=300.0, dt=1.0, **LIVE)
+    assert ph == pytest.approx(7.0, abs=1e-3)
+    assert share == pytest.approx(0.4, abs=0.02)
+
+
+def test_live_control_without_bias_settles_below():
+    """A plain proportional controller is left a band-share short."""
+    t, ph, share = live_control_0d(
+        1e-5, PUMP, use_bias=False, seconds=4000.0, dt=2.0, band=0.05, **LIVE
+    )
+    assert share[0] == pytest.approx(0.0, abs=1e-6)
+    assert share[-1] == pytest.approx(0.4, abs=0.01)
+    assert ph[-1] == pytest.approx(7.0 - 0.05 * 0.4, abs=1e-3)
+    assert np.all(np.diff(ph) <= 1e-9)  # it gets there without overshoot
+
+
+def test_live_control_with_too_small_a_pump():
+    """Acid beyond the full flow: the pump stays on and the pH falls."""
+    t, ph, share = live_control_0d(
+        1e-5, 0.5e-5 / 7.0, seconds=600.0, dt=2.0, **LIVE
+    )
+    assert share[-1] == 1.0
+    assert ph[-1] < 7.0 - 0.02
+    assert np.all(np.diff(ph) < 0.0)
