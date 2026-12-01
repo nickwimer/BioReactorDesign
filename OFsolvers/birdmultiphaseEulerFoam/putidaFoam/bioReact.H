@@ -146,7 +146,69 @@
         // NH4_hold[i] = NH4_avg + 3600/fluid_update_time.value()*reaction_update_time.value()*delNH4;
 
         // TODO: Remove hard code
-        Y[NH3id][i] = new_concentration*17.031/rho[i]; 
+        // With a pH set point the base is added after this loop instead.
+        if (pH_hold <= 0.0)
+        {
+            Y[NH3id][i] = new_concentration*17.031/rho[i];
+        }
+    }
+
+    // pH-holding base dose (pH_hold in microbeUpdateProperties): in place of
+    // the fixed amount above, add the ammonia that brings the liquid-mean
+    // composition to pH_hold after the acid of this update, as a pH
+    // controller would over the reaction time. Added to every cell as the
+    // same concentration, like the fixed amount.
+    if (pH_hold > 0.0)
+    {
+        int PAid = -1;
+        int PBid = -1;
+        forAll(Y, speciesi)
+        {
+            if (Y[speciesi].name() == "H2PO4.liquid")
+            {
+                PAid = speciesi;
+            }
+            if (Y[speciesi].name() == "HPO4.liquid")
+            {
+                PBid = speciesi;
+            }
+        }
+        if (NH3id < 0 || NH4id < 0 || PAid < 0 || PBid < 0)
+        {
+            FatalErrorInFunction
+                << "pH_hold needs NH3, NH4, H2PO4 and HPO4 in the liquid" << nl
+                << exit(FatalError);
+        }
+        // liquid means in mol/L (rho*Y is g/L), molar masses as phReact.H
+        const double N_avg = fvc::domainIntegrate
+        (
+            alpha2*rho*(Y[NH3id]/17.031 + Y[NH4id]/18.039)
+        ).value()/liqvol;
+        const double P_avg = fvc::domainIntegrate
+        (
+            alpha2*rho*(Y[PAid]/96.98 + Y[PBid]/95.98)
+        ).value()/liqvol;
+        const double H_avg = fvc::domainIntegrate(alpha2*Hcell).value()/liqvol/1000;
+        const double pH_before = acidbasemodel::pHOfTotals(P_avg, N_avg, H_avg, do_ml);
+        const double dose = acidbasemodel::ammoniaForPH(pH_hold, P_avg, N_avg, H_avg, do_ml);
+        if (dose < 0.0)
+        {
+            FatalErrorInFunction
+                << "no amount of ammonia brings the liquid to pH_hold " << pH_hold << nl
+                << exit(FatalError);
+        }
+        forAll(C, celli)
+        {
+            Y[NH3id][celli] += dose*17.031/rho[celli];
+        }
+        // the base flow that would deliver this dose over the reaction time
+        const double dose_flow = dose*liqvol
+            /molarity_NH4OH/(reaction_update_time.value()*3600);
+        Info<< "\n pH-holding base dose: set point " << pH_hold
+            << ", pH before the dose " << pH_before
+            << ", ammonia added " << 1000*dose << " mol/m3"
+            << " (fixed feed would add " << 1000*total_new_concentration << ")"
+            << ", equivalent base flow " << dose_flow << " m3/s\n\n";
     }
 
     our_avg=fvc::domainIntegrate(alpha2*our).value()/liqvol;

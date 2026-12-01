@@ -161,6 +161,20 @@ dimensionedScalar kLa
 // entry existed.
 scalar cap_n(bool(use_ml) ? 0.0 : 1.0);
 reaction_props.readIfPresent("cap_n", cap_n);
+// pH set point for the base added at each biology update. Optional, a plain
+// number: "pH_hold 7.0;". With it the update adds the ammonia that brings the
+// liquid-mean composition to this pH after the update's acid, as a pH
+// controller would, in place of the fixed amount base_flowrate gives. Without
+// the entry (or with 0) the fixed amount is added, as before the entry
+// existed.
+scalar pH_hold(0.0);
+reaction_props.readIfPresent("pH_hold", pH_hold);
+if (pH_hold != 0.0 && (pH_hold < 3.0 || pH_hold > 10.0))
+{
+    FatalErrorInFunction
+        << "pH_hold " << pH_hold << " is outside 3 to 10" << nl
+        << exit(FatalError);
+}
 
 
 /*

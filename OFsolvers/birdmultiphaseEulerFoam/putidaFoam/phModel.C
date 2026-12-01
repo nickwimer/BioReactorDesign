@@ -115,4 +115,58 @@ namespace acidbasemodel
     }
     return H_now;
   }
+
+  // pH of a liquid from its totals in mol/L: phosphate, ammonia and the ML
+  // proton source (Hcell). These are the steps phReact.H takes for one cell;
+  // keep the two in step.
+  double pHOfTotals(double phosphate, double ammonia, double hcell, bool do_ml)
+  {
+    std::vector<double> totalConc(nvars/2 + 2, 0.0);
+    totalConc[PhosphateBuffer] = phosphate;
+    totalConc[AmmoniaBase] = ammonia;
+    getSpectatorsNonBio(totalConc);
+    totalConc[nvars/2 + 1] = do_ml ? hcell : 0.0;
+    double H = NewtonRaphson(1.0E-15, totalConc, do_ml);
+    if (H < 1.0E-14)
+      {
+        H = 1.0E-14;
+      }
+    return -std::log10(H);
+  }
+
+  // Ammonia (mol/L) to add to a liquid with the given totals so that its pH
+  // becomes pH_set. Zero if the liquid is already at or above pH_set (base
+  // cannot lower the pH). Negative if no amount of ammonia reaches pH_set.
+  double ammoniaForPH(double pH_set, double phosphate, double ammonia, double hcell, bool do_ml)
+  {
+    if (pHOfTotals(phosphate, ammonia, hcell, do_ml) >= pH_set)
+      {
+        return 0.0;
+      }
+    // pH rises with the ammonia added: bracket the dose, then bisect
+    double lo = 0.0;
+    double hi = 1.0E-3;
+    while (pHOfTotals(phosphate, ammonia + hi, hcell, do_ml) < pH_set)
+      {
+        lo = hi;
+        hi *= 2.0;
+        if (hi > 100.0)
+          {
+            return -1.0;
+          }
+      }
+    for (int i = 0; i < 60; i++)
+      {
+        const double mid = 0.5*(lo + hi);
+        if (pHOfTotals(phosphate, ammonia + mid, hcell, do_ml) < pH_set)
+          {
+            lo = mid;
+          }
+        else
+          {
+            hi = mid;
+          }
+      }
+    return 0.5*(lo + hi);
+  }
 }

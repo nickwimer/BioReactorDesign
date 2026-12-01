@@ -30,7 +30,9 @@ namespace acidbasemodel
     void getSystemID(std::string name, std::vector<int>& id_map, int foam_id);
     double charge(double H, std::vector<double>& totalConc, bool do_ml = false);
     double dchargedH(double H, std::vector<double>& totalConc);
-    double NewtonRaphson(double H_init, std::vector<double>& totalConc, bool do_ml = false);  
+    double NewtonRaphson(double H_init, std::vector<double>& totalConc, bool do_ml = false);
+    double pHOfTotals(double phosphate, double ammonia, double hcell, bool do_ml = false);
+    double ammoniaForPH(double pH_set, double phosphate, double ammonia, double hcell, bool do_ml = false);
 }
 
 #endif
