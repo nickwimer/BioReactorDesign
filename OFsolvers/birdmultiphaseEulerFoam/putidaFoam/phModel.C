@@ -1,4 +1,5 @@
 #include "phModel.H"
+#include <algorithm>
 #include <map>
 #include <vector>
 #include <string>
@@ -168,5 +169,20 @@ namespace acidbasemodel
           }
       }
     return 0.5*(lo + hi);
+  }
+
+  // Base controller of the live pH control: the fraction of the full base
+  // flow for a pH reading. Proportional with a bias: bias at pH_set, one
+  // more full flow for every band below it, less above it, kept between 0
+  // and 1. With the bias equal to the flow that balances the acid the
+  // controller rests at pH_set. band <= 0 is an on/off controller.
+  double baseFraction(double pH_reading, double pH_set, double band, double bias)
+  {
+    if (band <= 0.0)
+      {
+        return pH_reading < pH_set ? 1.0 : 0.0;
+      }
+    const double fraction = bias + (pH_set - pH_reading)/band;
+    return std::min(std::max(fraction, 0.0), 1.0);
   }
 }

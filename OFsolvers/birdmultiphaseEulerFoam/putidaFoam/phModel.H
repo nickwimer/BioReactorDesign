@@ -33,6 +33,7 @@ namespace acidbasemodel
     double NewtonRaphson(double H_init, std::vector<double>& totalConc, bool do_ml = false);
     double pHOfTotals(double phosphate, double ammonia, double hcell, bool do_ml = false);
     double ammoniaForPH(double pH_set, double phosphate, double ammonia, double hcell, bool do_ml = false);
+    double baseFraction(double pH_reading, double pH_set, double band, double bias);
 }
 
 #endif

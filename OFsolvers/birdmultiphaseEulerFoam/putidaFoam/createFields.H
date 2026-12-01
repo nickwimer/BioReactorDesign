@@ -175,6 +175,80 @@ if (pH_hold != 0.0 && (pH_hold < 3.0 || pH_hold > 10.0))
         << "pH_hold " << pH_hold << " is outside 3 to 10" << nl
         << exit(FatalError);
 }
+// Live pH control in the flow solve. Optional; needs pH_hold and two points:
+//     pH_probe   (x y z);   where the pH is read
+//     base_point (x y z);   where the base enters
+// With them the acid of the ML kinetics is released in flow time at the rate
+// of the last biology update, and base enters the cells within base_radius
+// (default 0.03 m) of base_point. Its flow is reset at each pH update from
+// the pH at the probe: the flow that balances the acid at pH_hold, more
+// below it and less above it, a full base_flowrate for every pH_band
+// (default 0.05), between 0 and base_flowrate. base_flowrate is then the
+// largest flow of the base pump. Take the fixed base source out of
+// constant/fvModels when using this.
+const bool pH_live(reaction_props.found("pH_probe"));
+point pH_probe(Zero);
+point base_point(Zero);
+scalar base_radius(reaction_props.lookupOrDefault<scalar>("base_radius", 0.03));
+scalar pH_band(reaction_props.lookupOrDefault<scalar>("pH_band", 0.05));
+label pH_probe_cell(-1);
+DynamicList<label> base_cells;
+if (pH_live)
+{
+    if (pH_hold <= 0.0)
+    {
+        FatalErrorInFunction
+            << "pH_probe needs a pH_hold set point" << nl
+            << exit(FatalError);
+    }
+    pH_probe = reaction_props.lookup<point>("pH_probe");
+    base_point = reaction_props.lookup<point>("base_point");
+    // the probe cell is on one processor and -1 on the others
+    pH_probe_cell = mesh.findCell(pH_probe);
+    label nProbe = pH_probe_cell >= 0 ? 1 : 0;
+    reduce(nProbe, sumOp<label>());
+    if (nProbe == 0)
+    {
+        FatalErrorInFunction
+            << "pH_probe " << pH_probe << " is not inside the mesh" << nl
+            << exit(FatalError);
+    }
+    const vectorField& cellCentres = mesh.cellCentres();
+    forAll(cellCentres, celli)
+    {
+        if (mag(cellCentres[celli] - base_point) <= base_radius)
+        {
+            base_cells.append(celli);
+        }
+    }
+    label nBase = base_cells.size();
+    reduce(nBase, sumOp<label>());
+    if (nBase == 0)
+    {
+        FatalErrorInFunction
+            << "no cell centre within base_radius " << base_radius
+            << " of base_point " << base_point << nl
+            << exit(FatalError);
+    }
+    Info<< "Live pH control: set point " << pH_hold << ", probe at "
+        << pH_probe << ", base into " << nBase << " cell(s) around "
+        << base_point << nl << endl;
+}
+// Acid release rate of the ML kinetics in flow time (mol/m3/s), set at each
+// biology update. Written only with live pH control.
+volScalarField hRate
+(
+ IOobject
+ (
+  "hRate",
+  runTime.timeName(),
+  mesh,
+  IOobject::READ_IF_PRESENT,
+  pH_live ? IOobject::AUTO_WRITE : IOobject::NO_WRITE
+ ),
+ mesh,
+ dimensionedScalar("hRate", dimMoles/dimVolume/dimTime, 0)
+);
 
 
 /*

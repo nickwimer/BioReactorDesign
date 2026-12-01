@@ -91,6 +91,10 @@ int main(int argc, char *argv[])
     double prvs_react_update_time=(int(floor(time))/int(fluid_update_time.value()))*fluid_update_time.value();
     double prvs_ph_update_time=(int(floor(time*pH_highRes_Fix))/int(ph_update_time.value()*pH_highRes_Fix))*ph_update_time.value();
     double reaction_time=0.0;
+    // live pH control (pHControl.H): share of base_flowrate now, and the
+    // ammonia added so far (mol)
+    scalar base_fraction = 0.0;
+    scalar base_moles = 0.0;
 
     Info << "\nprvs_react_update_time is \n" << prvs_react_update_time << endl;
     Info << "\nprvs_ph_update_time is \n" << prvs_ph_update_time << endl;
@@ -141,11 +145,14 @@ int main(int argc, char *argv[])
 	Info << "pH update time: " << ph_update_time.value() << "\n";
 	Info << "Needs to be less than: " << time - prvs_ph_update_time << "\n";
 	Info << "\n";
+	bool pH_updated = false;
 	if((time-prvs_ph_update_time) >= ph_update_time.value())
         {
              #include "phReact.H"
              prvs_ph_update_time=time;
+             pH_updated = true;
         }
+        #include "pHControl.H"
 	
         runTime++;
         Info<< "Time = " << runTime.timeName() <<  nl << endl;

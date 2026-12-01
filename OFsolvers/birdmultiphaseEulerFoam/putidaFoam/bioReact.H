@@ -123,6 +123,9 @@
         Y[species_id[microbemodel::O2]][i] = solnvec[microbemodel::O2]/rho[i]/1000*mwt[microbemodel::O2];
         Y[species_id[microbemodel::G]][i] = solnvec[microbemodel::G]/rho[i]/1000*mwt[microbemodel::G];
         Y[species_id[microbemodel::M]][i] = solnvec[microbemodel::M]/rho[i]/1000*mwt[microbemodel::M];
+        // acid release rate in flow time for the live pH control, mol/m3/s
+        hRate[i] = (solnvec[microbemodel::H] - Hcell[i])
+            /(reaction_update_time.value()*3600);
         // Update H+ concentration for ML model
         Hcell[i] = solnvec[microbemodel::H]; // mol/m3
         // Update OUR with second half after advance
