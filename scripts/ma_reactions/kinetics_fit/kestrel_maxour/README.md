@@ -43,7 +43,7 @@ Results are not kept here.
 
 | Script | What it does |
 |---|---|
-| `new_case.sh NAME OUR [KO2]` | Batch script: makes `runs/NAME` with `rx_setup.sh`, writes a uniform demand of `OUR` mol/m3/h into `60/our` and switches the biology update off. `KO2` is the oxygen limit of the sink in mol/m3 (default 3.125e-3 = 0.1 mg/L). Then prints what differs from `runs/rx_emm_setG` (dictionaries and sink) and from `runs/rx_emm` (mesh and starting fields). |
+| `new_case.sh NAME OUR [KO2] [SINK]` | Batch script: makes `runs/NAME` with `rx_setup.sh`, writes a uniform demand of `OUR` mol/m3/h into `60/our` and switches the biology update off. `KO2` is the oxygen limit of the sink in mol/m3 (default 3.125e-3 = 0.1 mg/L). `SINK monod` switches the sink to the form of the earlier max OUR production runs, an explicit `our_max * C / (C + ko)` with both numbers written in the sink's code; `OUR` and `KO2` must then be those numbers (80 and 0.113 mol/m3 = 3.6 mg/L). Then prints what differs from `runs/rx_emm_setG` (dictionaries and sink) and from `runs/rx_emm` (mesh and starting fields). |
 | `check_batch.sh CASE [TIMES]` | Batch script: runs `rx_fields.sh` on `runs/CASE`, which writes `runs/rx_check_CASE.txt` (window means of the monitors, dissolved oxygen at the end, applied uptake, share of the liquid at low oxygen). |
 | `do_three_models.py DOWNLOADS OUT` | Reads the `liquidO2` and `tankVolumes` monitors of the EMM, MEML and max OUR runs, and of the two runs with the older kinetics, as downloaded from Kestrel, and writes the tank-mean dissolved oxygen against time as a plot and a table. |
 
@@ -53,3 +53,7 @@ Results are not kept here.
 2. `../kestrel_check/run_new_batch.sh rx_maxour80 100`
 3. `check_batch.sh rx_maxour80`, queued to start when the run has succeeded.
 4. `do_three_models.py` on the downloaded monitors.
+
+The same three steps with `new_case.sh rx_maxour80_old 80 0.113 monod` make
+the run with the sink of the earlier production runs (2026-12-02): the same
+demand in the same tank, with only the sink's oxygen constant changed.
