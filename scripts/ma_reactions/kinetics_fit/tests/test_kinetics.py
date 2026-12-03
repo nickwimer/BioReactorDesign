@@ -121,6 +121,12 @@ def test_to_foam_block():
     assert "use_ml          true;" in sharp.to_foam(model="meml_cap")
     assert "cap_n" not in sharp.to_foam(model="meml")
     assert "cap_n           1;" in PRODUCTION.to_foam(model="meml_cap")
+    # o2_limits_glucose is written only when false, and only for MEML.
+    assert "o2_limits_glucose" not in text
+    free = PRODUCTION.to_foam(use_ml=True, o2_limits_glucose=False)
+    assert free.splitlines()[-1] == "o2_limits_glucose false;"
+    with pytest.raises(ValueError):
+        PRODUCTION.to_foam(o2_limits_glucose=False)
 
 
 # -------------------------------------------------------------------- data
@@ -354,6 +360,104 @@ def test_unknown_model_is_refused(fixedstir):
         simulate(PRODUCTION, fixedstir[0], "memlcap", theta=0.0036)
 
 
+# Dissolved O2 as multiples of K_o, from plenty to next to none.
+O2_SWEEP = (300.0, 30.0, 10.0, 3.0, 1.0, 0.5, 0.2, 0.1, 0.05, 0.02, 0.005)
+
+
+def test_oxygen_limits_oxygen_uptake_only(sur):
+    """o2_limits_glucose false: three regimes as oxygen falls."""
+    p = PRODUCTION.with_(q_max=4.7, K_o=0.003125, K_s=13.5, y_os=2.5)
+    X, G = 6.0, 200.0
+    q_glucose = p.q_max * G / (G + p.K_s)
+    seen = set()
+    for multiple in O2_SWEEP:
+        o2 = multiple * p.K_o
+        q_coupled = float(uptake(G, o2, p))
+        q_o2 = p.y_os * q_coupled
+        std = rates(X, G, o2, p, "meml", sur)
+        free = rates(X, G, o2, p, "meml", sur, o2_limits_glucose=False)
+        assert float(free[4]) == float(std[4])  # same oxygen uptake
+        qs = -float(free[1]) / X
+        bottom, top = (float(v) for v in sur.qs_limits(q_o2))
+        if sur.inside([[-q_glucose, -q_o2]])[0]:
+            # glucose is taken up as fast as glucose allows
+            seen.add("free")
+            assert qs == pytest.approx(q_glucose)
+        elif top == top and q_glucose >= bottom:
+            # cut back to the edge of the surrogate's range
+            seen.add("edge")
+            assert qs == pytest.approx(top, rel=1e-5)
+            assert qs < q_glucose
+            assert sur.inside([[-qs, -q_o2]])[0]
+        else:
+            # no glucose uptake in range: the usual coupling, and zeros
+            seen.add("none")
+            assert qs == pytest.approx(q_coupled)
+            assert [float(v) for v in free[:4]] == [float(v) for v in std[:4]]
+            assert float(free[0]) == 0.0 and float(free[2]) == 0.0
+    assert seen == {"free", "edge", "none"}
+    # With plenty of oxygen the two couplings are the same model.
+    o2 = O2_SWEEP[0] * p.K_o
+    std = rates(X, G, o2, p, "meml", sur)
+    free = rates(X, G, o2, p, "meml", sur, o2_limits_glucose=False)
+    assert [float(v) for v in free] == pytest.approx(
+        [float(v) for v in std], rel=0.02
+    )
+    # The biomass cap acts on growth as before.
+    capped = rates(X, G, o2, p, "meml_cap", sur, o2_limits_glucose=False)
+    assert capped[0] == pytest.approx(free[0] * (1.0 - X / p.x_max))
+    # EMM has fixed yields: the option is refused there.
+    with pytest.raises(ValueError):
+        rates(X, G, o2, p, "emm", o2_limits_glucose=False)
+
+
+def test_qs_limits_bracket_the_hull(sur):
+    q_o2 = np.linspace(0.0, 25.0, 60)
+    bottom, top = sur.qs_limits(q_o2)
+    ok = ~np.isnan(top)
+    assert ok.any() and not ok.all()
+    width = (top - bottom)[ok]
+    assert np.all(width >= 0.0)
+    for sign, expected in ((-1e-6, True), (1e-6, False)):
+        # just inside and just outside either end
+        hi = np.column_stack([-(top[ok] + sign * (1 + width)), -q_o2[ok]])
+        lo = np.column_stack([-(bottom[ok] - sign * (1 + width)), -q_o2[ok]])
+        wide = width > 1e-3
+        assert np.all(sur.inside(hi)[wide] == expected)
+        assert np.all(sur.inside(lo)[wide] == expected)
+        assert np.array_equal(sur.inside(hi), sur.inside_simplices(hi))
+
+
+def test_fit_problem_takes_the_oxygen_coupling(sur, fixedstir):
+    """simulate and Problem pass o2_limits_glucose on; EMM refuses it."""
+    p = PRODUCTION.with_(q_max=5.0, K_o=0.003, K_s=4.0, y_os=2.4, x_max=8.0)
+    # the scalar path of the integrator against the array path
+    for multiple in O2_SWEEP:
+        q_coupled = float(uptake(200.0, multiple * p.K_o, p))
+        q_glucose = p.q_max * 200.0 / (200.0 + p.K_s)
+        args = (q_glucose, p.y_os * q_coupled, q_coupled)
+        assert sur.free_uptake_point(*args) == float(sur.free_uptake(*args))
+    # a slow oxygen supply, so that the batch runs short of oxygen
+    ds, theta = fixedstir[0], 2.4 / 150.0
+    std = simulate(p, ds, "meml_cap", sur, theta)
+    free = simulate(p, ds, "meml_cap", sur, theta, o2_limits_glucose=False)
+    assert std["O2"].min() < 10 * p.K_o
+    assert np.all(free["G"] <= std["G"] + 1e-6)  # glucose goes faster
+    assert (std["G"] - free["G"]).max() > 1.0
+    values = {**p.as_dict(), "theta": theta}
+    fixed = {k: v for k, v in values.items() if k not in ("q_max", "cap_n")}
+    kw = dict(model="meml_cap", sur=sur)
+    a = Problem([ds], ("q_max",), fixed, **kw).blocks(values)
+    b = Problem([ds], ("q_max",), fixed, o2_limits_glucose=False, **kw)
+    b = b.blocks(values)
+    assert a.keys() == b.keys()
+    assert not np.allclose(a[(ds.name, "G")], b[(ds.name, "G")])
+    with pytest.raises(ValueError):
+        Problem([ds], ("q_max",), fixed, o2_limits_glucose=False)
+    with pytest.raises(ValueError):
+        simulate(p, ds, theta=theta, o2_limits_glucose=False)
+
+
 # ------------------------------------------------------------- solver code
 SOLVER = HERE.parents[2] / "OFsolvers/birdmultiphaseEulerFoam/putidaFoam"
 SURROGATE_FILES = (
@@ -445,6 +549,45 @@ def test_compiled_solver_matches_python(
     assert solver.astype(float) == pytest.approx(
         np.array(rows), rel=1e-6, abs=1e-9
     )
+
+
+@pytest.mark.parametrize("limits", [True, False])
+def test_compiled_solver_oxygen_coupling(solver_driver, sur, limits):
+    """o2_limits_glucose in the solver code against Python, as oxygen falls.
+
+    Three 1 h updates at each frozen oxygen level. With the entry true the
+    solver must give what it gives without the entry.
+    """
+    p = CAPPED
+    for multiple in O2_SWEEP:
+        state = (6.0, multiple * p.K_o, 200.0, 1.0, 0.0)
+        values = [1, p.cap_n, p.y_xs, p.y_ms, p.y_os, p.x_max]
+        values += [p.q_max, p.K_o, p.K_s, *state[:4], 1.0, 0.05]
+        args = [repr(float(v)) for v in values] + ["3"]
+
+        def run(extra):
+            out = subprocess.run(
+                [str(solver_driver)] + args + extra,
+                cwd=solver_driver.parent,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            return np.array(
+                [line.split() for line in out.stdout.splitlines()]
+            ).astype(float)
+
+        solver = run(["1" if limits else "0"])
+        if limits:
+            assert np.array_equal(solver, run([]))
+        now, rows = 0.0, []
+        for _ in range(3):
+            state, our, _ = advance_solver(
+                state, p, 1.0, 0.05, now, "meml_cap", sur, limits
+            )
+            now += 1.0
+            rows.append([now, *state, our])
+        assert solver == pytest.approx(np.array(rows), rel=1e-6, abs=1e-9)
 
 
 # ------------------------------------------------------------------ exp 17

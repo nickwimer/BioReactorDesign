@@ -137,9 +137,14 @@ class Problem:
     use_our: bool = True
     hull_weight: float = 50.0
     bounds: dict = field(default_factory=lambda: dict(BOUNDS))
+    # False takes the oxygen factor off MEML's glucose uptake (the entry of
+    # the same name in putidaFoam).
+    o2_limits_glucose: bool = True
 
     def __post_init__(self):
         self.free = tuple(self.free)
+        if not self.o2_limits_glucose and self.model not in MEML_MODELS:
+            raise ValueError("o2_limits_glucose false is for MEML only")
         missing = set(NAMES) - set(self.free) - set(self.fixed)
         if missing:
             raise ValueError(f"neither free nor fixed: {sorted(missing)}")
@@ -165,7 +170,14 @@ class Problem:
         out = {}
         for ds in self.datasets:
             sg = self.sigma[ds.group]
-            sim = simulate(p, ds, self.model, self.sur, theta)
+            sim = simulate(
+                p,
+                ds,
+                self.model,
+                self.sur,
+                theta,
+                o2_limits_glucose=self.o2_limits_glucose,
+            )
             for key in ("X", "G", "M"):
                 obs = getattr(ds, key)[1:]
                 ok = np.isfinite(obs)
@@ -283,7 +295,14 @@ def fit(problem, start=None, n_start=20, seed=0):
     if problem.model in MEML_MODELS:
         p, theta = problem.split(values)
         t_out = sum(
-            simulate(p, ds, problem.model, problem.sur, theta)["t_outside"]
+            simulate(
+                p,
+                ds,
+                problem.model,
+                problem.sur,
+                theta,
+                o2_limits_glucose=problem.o2_limits_glucose,
+            )["t_outside"]
             for ds in problem.datasets
         )
     return FitResult(
@@ -325,6 +344,7 @@ def profile(problem, result, name, grid):
             problem.use_do,
             problem.use_our,
             problem.hull_weight,
+            o2_limits_glucose=problem.o2_limits_glucose,
         )
         sol = _solve(sub, np.log([warm[n] for n in others]))
         alt = _solve(sub, np.log([result.values[n] for n in others]))
@@ -387,6 +407,12 @@ def main(argv=None):
     ap.add_argument("--profile", choices=every)
     ap.add_argument("--no-do", action="store_true")
     ap.add_argument("--no-our", action="store_true")
+    ap.add_argument(
+        "--no-o2-limits-glucose",
+        action="store_true",
+        help="MEML only: low oxygen slows the oxygen uptake alone "
+        "(o2_limits_glucose false in putidaFoam)",
+    )
     ap.add_argument("--surrogate-dir")
     ap.add_argument("--exp17-dir")
     args = ap.parse_args(argv)
@@ -411,6 +437,7 @@ def main(argv=None):
         sur,
         use_do=not args.no_do,
         use_our=not args.no_our,
+        o2_limits_glucose=not args.no_o2_limits_glucose,
     )
     result = fit(problem, n_start=args.starts)
     print(json.dumps(result.summary(), indent=2))
@@ -419,10 +446,14 @@ def main(argv=None):
     theta = result.values["theta"]
     y_os = result.values["y_os"]
     print(f"\ntheta = {theta:.5f} h -> kLa = {y_os / theta:.0f} 1/h at y_os")
-    block = result.params.to_foam(model=args.model)
+    block = result.params.to_foam(
+        model=args.model, o2_limits_glucose=problem.o2_limits_glucose
+    )
     print(block)
     if "cap_n" in block:
         print("// cap_n needs a putidaFoam build that reads it")
+    if "o2_limits_glucose" in block:
+        print("// o2_limits_glucose needs a putidaFoam build that reads it")
     if args.profile:
         lo, hi = problem.bounds[args.profile]
         grid = np.geomspace(lo, hi, 13)

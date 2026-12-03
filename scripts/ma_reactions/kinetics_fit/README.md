@@ -23,7 +23,36 @@ biomass cap on growth, `1 - (X / x_max)^cap_n`:
   (`--free ... cap_n`). `--model meml` is MEML without a cap and
   `--model meml_cap` MEML with it.
 
-A second optional entry, `pH_hold`, changes how much base a biology update
+A second optional entry, `o2_limits_glucose`, changes what low oxygen does
+to the glucose uptake of MEML:
+
+- Without it (or with `o2_limits_glucose true;`) low oxygen slows glucose
+  and oxygen uptake by the same factor, `O2 / (O2 + K_o)`, in both models.
+  MEML then always asks the surrogate for `y_os` oxygen per glucose: of its
+  two inputs it only ever sees one ratio.
+- With `o2_limits_glucose false;` the factor acts on the oxygen uptake
+  alone. Glucose is taken up as fast as glucose allows, so the surrogate is
+  asked for less oxygen per glucose where oxygen is short, and growth, H+
+  and muconate follow what it returns there.
+- Where that pair leaves the surrogate's training range, the glucose uptake
+  is cut back to the largest value the range holds for that oxygen uptake.
+  Where it holds none, the usual coupling applies and the surrogate returns
+  zeros, as it does there today.
+- The oxygen uptake is the same either way, so the oxygen sink and the
+  dissolved oxygen of a run do not change. What changes is glucose use,
+  growth, acid and muconate in liquid that is short of oxygen.
+- It is for MEML only. EMM has fixed yields, so glucose taken up without
+  oxygen would still make biomass and muconate; the solver refuses the
+  entry without `use_ml`.
+- In the 0D tool it is the argument `o2_limits_glucose=False` of `rates`,
+  `advance_solver`, `simulate`, `Params.to_foam` and `Problem`, and the
+  flag `--no-o2-limits-glucose` of the fit tool. A parameter set fitted
+  with one coupling does not carry over to the other: the two differ
+  already at the oxygen levels of the lab runs, so refit before using it.
+- Which coupling the organism follows is not something the lab runs here
+  can settle. Treat the entry as a sensitivity case.
+
+A third optional entry, `pH_hold`, changes how much base a biology update
 adds:
 
 - Without it the update adds a fixed amount of ammonia, `base_flowrate`

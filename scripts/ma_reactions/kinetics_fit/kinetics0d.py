@@ -11,6 +11,15 @@ had, a larger value leaves early growth alone and stops it more abruptly
 near x_max. ``meml`` is MEML without a cap, ``meml_cap`` MEML with it; in
 putidaFoam that is ``use_ml true`` without and with a ``cap_n`` entry.
 
+In both models low oxygen slows glucose and oxygen uptake by the same
+factor, so MEML always asks the surrogate for ``y_os`` oxygen per glucose.
+``o2_limits_glucose=False`` (the entry of that name in putidaFoam, MEML
+only) lets the factor act on the oxygen uptake alone: glucose is taken up
+as fast as glucose allows, the surrogate is asked for less oxygen per
+glucose where oxygen is short, and where that leaves its training range the
+glucose uptake is cut back to the edge of the range. Oxygen uptake is the
+same either way.
+
 Units: time h, biomass X kg/m3, glucose G, muconate M and oxygen O2 mol/m3,
 specific rates mol/kg/h (= mmol/gDCW/h).
 """
@@ -53,7 +62,14 @@ class Params:
     def as_dict(self):
         return asdict(self)
 
-    def to_foam(self, o2_max=0.25906, kLa=0.0, use_ml=False, model=None):
+    def to_foam(
+        self,
+        o2_max=0.25906,
+        kLa=0.0,
+        use_ml=False,
+        model=None,
+        o2_limits_glucose=True,
+    ):
         """Entries for constant/microbeUpdateProperties.
 
         ``o2_max`` and ``kLa`` are read by putidaFoam but not used. Give
@@ -61,10 +77,13 @@ class Params:
         the biomass cap right: a ``cap_n`` entry is written only when it
         differs from what putidaFoam assumes without one (1 for EMM, 0 = no
         cap for MEML), so other blocks also work in builds that predate it.
+        The same holds for ``o2_limits_glucose``, written only when false.
         """
         if model is None:
             model = "meml" if use_ml else "emm"
         use_ml = model in MEML_MODELS
+        if not o2_limits_glucose and not use_ml:
+            raise ValueError("o2_limits_glucose false is for MEML only")
         cap_n = 0.0 if model == "meml" else self.cap_n
         lines = [
             f"use_ml          {'true' if use_ml else 'false'};",
@@ -80,6 +99,8 @@ class Params:
         ]
         if cap_n != (0.0 if use_ml else 1.0):
             lines.append(f"cap_n           {cap_n:.5g};")
+        if not o2_limits_glucose:
+            lines.append("o2_limits_glucose false;")
         return "\n".join(lines)
 
 
@@ -235,15 +256,87 @@ class Surrogate:
             return (np.nan, np.nan)
         return (float(qs[ok][0]), float(qs[ok][-1]))
 
+    def qs_limits(self, our_spec):
+        """Smallest and largest qs inside the hull at an oxygen uptake.
 
-def rates(X, G, O2, p, model="emm", sur=None, clamp=True):
+        ``glucose_range_at`` of the solver. Both are nan where the hull
+        holds no point with that oxygen uptake.
+        """
+        q_o2 = np.asarray(our_spec, dtype=float)
+        shape = q_o2.shape
+        q_o2 = q_o2.reshape(-1, 1)
+        # inside: a * qs + b <= 0 for every edge of the hull
+        a = -self.hull_normals[:, 0][None, :] * np.ones_like(q_o2)
+        b = -self.hull_normals[:, 1][None, :] * q_o2 + self.hull_offsets
+        with np.errstate(divide="ignore", invalid="ignore"):
+            bound = -b / a
+        top = np.min(np.where(a > 1e-14, bound, np.inf), axis=1)
+        bottom = np.max(np.where(a < -1e-14, bound, -np.inf), axis=1)
+        empty = (top < bottom) | np.any((np.abs(a) <= 1e-14) & (b > 0), axis=1)
+        bottom = np.where(empty, np.nan, bottom).reshape(shape)
+        top = np.where(empty, np.nan, top).reshape(shape)
+        return bottom, top
+
+    def free_uptake(self, q_glucose, q_o2, q_coupled):
+        """Glucose uptake when oxygen limits the oxygen uptake only.
+
+        ``q_glucose`` is the uptake glucose alone allows, ``q_o2`` the
+        oxygen uptake and ``q_coupled`` the uptake with the oxygen factor
+        (all positive, mol/kg/h). Returns ``q_glucose`` where that pair is
+        inside the hull, else the largest uptake the hull holds at
+        ``q_o2`` (taken just inside its edge, as the solver does), else
+        ``q_coupled``. This is the ``o2_limits_glucose false`` branch of
+        ``get_rhs_ml``.
+        """
+        qg, qo, qc = np.broadcast_arrays(
+            np.asarray(q_glucose, dtype=float),
+            np.asarray(q_o2, dtype=float),
+            np.asarray(q_coupled, dtype=float),
+        )
+        shape = qg.shape
+        qg, qo, qc = qg.ravel(), qo.ravel(), qc.ravel()
+        qs = qg.copy()
+        out = ~self.inside(np.column_stack([-qg, -qo]))
+        if out.any():
+            bottom, top = self.qs_limits(qo[out])
+            with np.errstate(invalid="ignore"):
+                held = qg[out] >= bottom  # false where the limits are nan
+            edge = np.minimum(qg[out], top - 1e-6 * (top - bottom))
+            qs[out] = np.where(held, edge, qc[out])
+        return qs.reshape(shape)
+
+    def free_uptake_point(self, q_glucose, q_o2, q_coupled):
+        """Scalar version of ``free_uptake`` for use inside an ODE."""
+        x = np.array([-q_glucose, -q_o2])
+        if np.max(self.hull_normals @ x + self.hull_offsets) <= 1e-12:
+            return q_glucose
+        return float(self.free_uptake(q_glucose, q_o2, q_coupled))
+
+
+def rates(
+    X, G, O2, p, model="emm", sur=None, clamp=True, o2_limits_glucose=True
+):
     """Return (dX, dG, dM, dH, OUR) in volumetric units per hour.
 
     OUR is the oxygen uptake rate, mol/m3/h; putidaFoam solves O2 in the
     CFD, so it is returned separately instead of as an O2 derivative.
+    ``o2_limits_glucose=False`` (MEML only) takes the oxygen factor off the
+    glucose uptake; OUR is the same either way.
     """
     qs = uptake(G, O2, p, clamp)
     our = p.y_os * qs * X
+    if not o2_limits_glucose:
+        if model not in MEML_MODELS:
+            raise ValueError("o2_limits_glucose false is for MEML only")
+        Gc = np.maximum(G, 0.0) if clamp else G
+        q_glucose = p.q_max * Gc / (Gc + p.K_s)
+        q_o2 = p.y_os * qs
+        qs = sur.free_uptake(q_glucose, q_o2, qs)
+        out = sur(qs, q_o2)
+        dX = out[..., 0] * X
+        if model == "meml_cap":
+            dX = dX * (1.0 - (X / p.x_max) ** p.cap_n)
+        return dX, -qs * X, out[..., 2] * X, out[..., 1] * X, our
     if model == "emm":
         dX = p.y_xs * qs * X * (1.0 - (X / p.x_max) ** p.cap_n)
         dM = p.y_ms * qs * X
@@ -261,7 +354,14 @@ def rates(X, G, O2, p, model="emm", sur=None, clamp=True):
 
 
 def advance_solver(
-    state, p, t_adv=4.0, dt=0.01, t_now=0.0, model="emm", sur=None
+    state,
+    p,
+    t_adv=4.0,
+    dt=0.01,
+    t_now=0.0,
+    model="emm",
+    sur=None,
+    o2_limits_glucose=True,
 ):
     """Copy of ``microbemodel::advance`` plus the OUR average of bioReact.H.
 
@@ -272,7 +372,9 @@ def advance_solver(
     X, O2, G, M, H = (float(v) for v in state)
 
     def f(y):
-        dX, dG, dM, dH, _ = rates(y[0], y[1], O2, p, model, sur, clamp=False)
+        dX, dG, dM, dH, _ = rates(
+            y[0], y[1], O2, p, model, sur, False, o2_limits_glucose
+        )
         return np.array([dX, dG, dM, dH], dtype=float).reshape(4)
 
     def our(y):
@@ -336,7 +438,7 @@ class Dataset:
         return "prescribed" if self.do_t is not None else "qss"
 
 
-def _scalar_rhs(p, ds, model, sur, theta):
+def _scalar_rhs(p, ds, model, sur, theta, o2_limits_glucose=True):
     """Right-hand side on plain floats, for speed inside the integrator."""
     q_max, K_o, K_s = float(p.q_max), float(p.K_o), float(p.K_s)
     y_xs, y_ms, y_os = float(p.y_xs), float(p.y_ms), float(p.y_os)
@@ -365,7 +467,10 @@ def _scalar_rhs(p, ds, model, sur, theta):
                 -qs * X,
                 y_ms * qs * X,
             )
-        mu, _, r_muc = sur.point(qs, y_os * qs)
+        q_o2 = y_os * qs
+        if not o2_limits_glucose:
+            qs = sur.free_uptake_point(q_max * fs, q_o2, qs)
+        mu, _, r_muc = sur.point(qs, q_o2)
         if capped:
             mu *= 1.0 - (X / x_max) ** cap_n
         return (mu * X, -qs * X, r_muc * X)
@@ -374,7 +479,14 @@ def _scalar_rhs(p, ds, model, sur, theta):
 
 
 def simulate(
-    p, ds, model="emm", sur=None, theta=None, t_dense=None, rtol=1e-8
+    p,
+    ds,
+    model="emm",
+    sur=None,
+    theta=None,
+    t_dense=None,
+    rtol=1e-8,
+    o2_limits_glucose=True,
 ):
     """Integrate one dataset from its first sample.
 
@@ -383,6 +495,8 @@ def simulate(
     qs and OUR at ``ds.t`` (or ``t_dense``), OUR at ``ds.our_t`` when
     present, and for MEML the largest signed distance to the surrogate hull
     along the trajectory and the time spent outside it.
+    ``o2_limits_glucose=False`` (MEML only) takes the oxygen factor off the
+    glucose uptake.
     """
     t_out = ds.t if t_dense is None else np.asarray(t_dense, dtype=float)
     t_eval = t_out
@@ -396,9 +510,11 @@ def simulate(
         raise ValueError("MEML needs a Surrogate")
     if ds.o2_mode == "qss" and theta is None:
         raise ValueError(f"{ds.name} needs theta = y_os / kLa")
+    if not o2_limits_glucose and model not in MEML_MODELS:
+        raise ValueError("o2_limits_glucose false is for MEML only")
 
     y, info = odeint(
-        _scalar_rhs(p, ds, model, sur, theta),
+        _scalar_rhs(p, ds, model, sur, theta, o2_limits_glucose),
         [ds.X[0], ds.G[0], ds.M[0]],
         t_eval,
         rtol=rtol,
@@ -419,7 +535,10 @@ def simulate(
     else:
         O2 = o2_qss(X, G, p, theta, ds.o2sat)
     qs = uptake(G, O2, p)
-    our = p.y_os * qs * X
+    q_o2 = p.y_os * qs
+    our = q_o2 * X
+    if not o2_limits_glucose:
+        qs = sur.free_uptake(p.q_max * G / (G + p.K_s), q_o2, qs)
     pick = np.searchsorted(t_eval, t_out)
     out = {
         "t": t_out,
@@ -433,7 +552,7 @@ def simulate(
     if ds.our_t is not None and t_dense is None:
         out["OUR_at_our_t"] = our[np.searchsorted(t_eval, ds.our_t)]
     if model in MEML_MODELS:
-        dist = sur.signed_distance(np.column_stack([-qs, -p.y_os * qs]))
+        dist = sur.signed_distance(np.column_stack([-qs, -q_o2]))
         live = G > 1e-6
         out["hull_distance"] = float(np.max(dist[live])) if live.any() else 0.0
         out["t_outside"] = float(
