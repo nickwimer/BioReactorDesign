@@ -16,7 +16,7 @@
     // double mwt_O2=32.0;
     double molarity_NH4OH = 7.398273736; // mol/L
     const scalar baseFlowRate = base_flowrate.value(); // m3/s, from constant/microbeUpdateProperties
-    std::vector<double> MM_params(10); // 10 parameters for the Monod Michaelis Menten kinetics
+    std::vector<double> MM_params(11); // parameters of the Monod Michaelis Menten kinetics
     MM_params[microbemodel::MM_param_keys["y_xs"]] = y_xs.value();
     MM_params[microbemodel::MM_param_keys["y_ms"]] = y_ms.value();
     MM_params[microbemodel::MM_param_keys["y_os"]] = y_os.value();
@@ -27,6 +27,8 @@
     MM_params[microbemodel::MM_param_keys["K_s"]] = K_s.value();
     MM_params[microbemodel::MM_param_keys["kLa"]] = kLa.value();
     MM_params[microbemodel::MM_param_keys["cap_n"]] = cap_n;
+    MM_params[microbemodel::MM_param_keys["o2_limits_glucose"]] =
+        bool(o2_limits_glucose) ? 1.0 : 0.0;
     bool do_ml = bool(use_ml);
 
     double our_avg;

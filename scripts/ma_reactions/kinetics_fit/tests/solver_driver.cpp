@@ -8,18 +8,21 @@
 
 int main(int argc, char** argv)
 {
-    if (argc != 17)
+    if (argc != 17 && argc != 18)
     {
         std::fprintf(
             stderr,
             "usage: driver do_ml cap_n y_xs y_ms y_os x_max q_max K_o K_s "
-            "X O2 G M t_adv dt n_updates\n");
+            "X O2 G M t_adv dt n_updates [o2_limits_glucose]\n");
         return 2;
     }
     using namespace microbemodel;
     int a = 1;
     const bool do_ml = std::atoi(argv[a++]) != 0;
-    std::vector<double> p(10);
+    std::vector<double> p(11);
+    // Without the entry putidaFoam passes 1: oxygen slows glucose uptake.
+    p[MM_param_keys["o2_limits_glucose"]] =
+        argc == 18 ? std::atof(argv[17]) : 1.0;
     const char* names[] = {"cap_n", "y_xs", "y_ms", "y_os",
                            "x_max", "q_max", "K_o", "K_s"};
     for (const char* name : names)
