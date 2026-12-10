@@ -167,6 +167,23 @@ dimensionedScalar kLa
 // entry existed.
 scalar cap_n(bool(use_ml) ? 0.0 : 1.0);
 reaction_props.readIfPresent("cap_n", cap_n);
+// Whether low oxygen slows the glucose uptake of the ML model. Optional, a
+// switch: "o2_limits_glucose false;". Without the entry (or with true) the
+// glucose uptake carries the oxygen factor O2/(O2 + K_o), like the oxygen
+// uptake, as before the entry existed. With false only the oxygen uptake
+// carries it: glucose is taken up as fast as glucose allows, so the ML model
+// is asked for less oxygen per glucose where oxygen is short, and where that
+// leaves its training range the glucose uptake is cut back to the edge of
+// the range. The oxygen uptake, and with it the oxygen sink, is the same
+// either way. The MM model has fixed yields and does not take the entry.
+Switch o2_limits_glucose(true);
+reaction_props.readIfPresent("o2_limits_glucose", o2_limits_glucose);
+if (!bool(o2_limits_glucose) && !bool(use_ml))
+{
+    FatalErrorInFunction
+        << "o2_limits_glucose false needs use_ml true" << nl
+        << exit(FatalError);
+}
 // pH set point for the base added at each biology update. Optional, a plain
 // number: "pH_hold 6.3;". With it the update adds the ammonia that brings the
 // liquid-mean composition to this pH after the update's acid, as a pH
