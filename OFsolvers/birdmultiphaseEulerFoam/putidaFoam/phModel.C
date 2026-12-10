@@ -1,4 +1,5 @@
 #include "phModel.H"
+#include <algorithm>
 #include <map>
 #include <vector>
 #include <string>
@@ -151,5 +152,117 @@ namespace acidbasemodel
         iter += 1;
     }
     return H_now;
+  }
+
+  // pH of a liquid from its totals in mol/L: phosphate, ammonia and the ML
+  // proton source (Hcell). These are the steps phReact.H takes for one cell;
+  // keep the two in step.
+  double pHOfTotals(double phosphate, double ammonia, double hcell, bool do_ml)
+  {
+    std::vector<double> totalConc(nvars/2 + 2, 0.0);
+    std::vector<double> ZConc(nvars/2 + 2, 0.0);
+    std::vector<double> a(3, 1.0);
+    totalConc[PhosphateBuffer] = phosphate;
+    totalConc[AmmoniaBase] = ammonia;
+
+    // spectator ions, with activities found for the phosphate alone
+    ZConc[PhosphateBuffer] = phosphate;
+    ZConc[nvars/2] = getSpectatorsNonBio(totalConc, a);
+    double Z_hold = 1.0;
+    int Z_count = 0;
+    double Is = 0.0;
+    while ((std::abs(ZConc[nvars/2] - Z_hold) >= 1.0E-06) && (Z_count <= 10))
+      {
+        if (Z_count > 0)
+          {
+            ZConc[nvars/2] = Z_hold;
+          }
+        Is = ionicStrength(std::pow(10, -7.0), ZConc, a, do_ml);
+        activity(Is, a);
+        Z_hold = getSpectatorsNonBio(ZConc, a);
+        Z_count++;
+      }
+    for (int i = 0; i < 3; i++)
+      {
+        a[i] = 1.0;
+      }
+    totalConc[nvars/2] = Z_hold;
+    totalConc[nvars/2 + 1] = do_ml ? hcell : 0.0;
+
+    double aH_init = 1.0E-15;
+    double aH_update = 1.0;
+    double pH_init = -std::log10(aH_init);
+    double pH_update = -std::log10(aH_update);
+    int H_counter = 0;
+    while ((std::abs(pH_init - pH_update) >= 1.0E-08) && (H_counter <= 10))
+      {
+        if (H_counter > 0)
+          {
+            aH_init = aH_update;
+            pH_init = pH_update;
+          }
+        if (aH_init < 1.0E-15)
+          {
+            aH_init = 1.0E-14;
+            pH_init = -std::log10(aH_init);
+          }
+        Is = ionicStrength(aH_init, totalConc, a, do_ml);
+        activity(Is, a);
+        aH_update = NewtonRaphson(aH_init, totalConc, a, do_ml);
+        pH_update = -std::log10(aH_update);
+        H_counter++;
+      }
+    return pH_update;
+  }
+
+  // Ammonia (mol/L) to add to a liquid with the given totals so that its pH
+  // becomes pH_set. Zero if the liquid is already at or above pH_set (base
+  // cannot lower the pH). Negative if no amount of ammonia reaches pH_set.
+  double ammoniaForPH(double pH_set, double phosphate, double ammonia, double hcell, bool do_ml)
+  {
+    if (pHOfTotals(phosphate, ammonia, hcell, do_ml) >= pH_set)
+      {
+        return 0.0;
+      }
+    // pH rises with the ammonia added: bracket the dose, then bisect
+    double lo = 0.0;
+    double hi = 1.0E-3;
+    while (pHOfTotals(phosphate, ammonia + hi, hcell, do_ml) < pH_set)
+      {
+        lo = hi;
+        hi *= 2.0;
+        if (hi > 100.0)
+          {
+            return -1.0;
+          }
+      }
+    for (int i = 0; i < 60; i++)
+      {
+        const double mid = 0.5*(lo + hi);
+        if (pHOfTotals(phosphate, ammonia + mid, hcell, do_ml) < pH_set)
+          {
+            lo = mid;
+          }
+        else
+          {
+            hi = mid;
+          }
+      }
+    return 0.5*(lo + hi);
+  }
+
+  // Base controller of the live pH control: the fraction of the full base
+  // flow for a pH reading. Proportional with a bias: bias at pH_set, one
+  // more full flow for every band below it, less above it, kept between 0
+  // and 1. With the bias equal to the flow that balances the acid the
+  // controller rests at pH_set. band <= 0 is an on/off controller.
+  double baseFraction(double pH_reading, double pH_set, double band, double bias)
+  {
+    if (band <= 0.0)
+      {
+        return pH_reading < pH_set ? 1.0 : 0.0;
+      }
+    const double fraction = bias + (pH_set - pH_reading)/band;
+    return std::min(std::max(fraction, 0.0), 1.0);
   }
 }
